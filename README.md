@@ -1,27 +1,29 @@
 # Guitar Hero
 
-Tienda de instrumentos migrada a React y Vite. Incluye la tienda, el flujo de compra, las secciones de cuenta del cliente y el panel de administración.
+Tienda en React con una API Express y SQL Server LocalDB. El catálogo empieza vacío: las cuentas y productos que se creen se guardan en la base de datos.
 
-## Desarrollo
+## Requisitos
 
-```sh
+- Node.js
+- SQL Server Express LocalDB
+- ODBC Driver 17 for SQL Server
+
+La configuración local está en `.env` y apunta a `(localdb)\MSSQLLocalDB` usando la autenticación integrada de Windows. Inicializa la base de datos y las tablas desde la raíz del proyecto:
+
+```powershell
+sqlcmd -S "(localdb)\MSSQLLocalDB" -E -i database\init.sql
 npm install
 npm run dev
 ```
 
-Para validar o generar la versión de producción:
+Abre la dirección de Vite que muestra la terminal. `npm run dev` inicia la API y Vite; `/api/health` permite comprobar la conexión a la base de datos. Para producción, ejecuta `npm run build` y después `npm start`.
 
-```sh
-npm run lint
-npm run build
+## Cuentas y administración
+
+Regístrate desde **Mi cuenta**. Las cuentas nuevas tienen `IsAdmin = 0` y no se crea ningún administrador por defecto. Para habilitar manualmente una cuenta, primero regístrala y luego ejecuta en SQL Server:
+
+```sql
+UPDATE dbo.Users SET IsAdmin = 1 WHERE Email = N'correo@ejemplo.com';
 ```
 
-## Pantallas
-
-- Tienda: `/` o `/index.html`, `/catalogo.html`, `/producto.html`
-- Compra: `/carrito.html`, `/pago.html`, `/confirmacion.html`
-- Cuenta: `/cuenta.html`, `/cuenta-pedidos.html`, `/cuenta-direcciones.html`, `/contacto.html`
-- Administración: `/admin-dashboard.html`, `/admin-inventario.html`, `/admin-pedidos.html`, `/admin-apartados.html`, `/admin-clientes.html`, `/admin-producto.html`, `/admin-producto-editar.html`
-- Opciones pendientes: `/mantenimiento.html`
-
-Las rutas con extensión `.html` se conservan para que sigan funcionando los enlaces del proyecto original. El carrito, los filtros del catálogo y la búsqueda funcionan en el cliente. El pago y la administración son una demostración de interfaz; no están conectados a un servicio de pagos ni a una API.
+Al iniciar sesión nuevamente, el usuario con permisos verá el panel para publicar productos. Sus cambios se guardan en `dbo.Products` y se reflejan en las categorías Guitarras, Bajos, Cuerdas y Accesorios. La aplicación no procesa pagos; el checkout permanece deshabilitado hasta conectar un proveedor.
