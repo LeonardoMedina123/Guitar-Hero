@@ -55,3 +55,18 @@ ALTER TABLE dbo.Products WITH CHECK ADD CONSTRAINT CK_Products_Category CHECK (
   OR Category = N'Guitarras / Ac' + NCHAR(250) + N'stica'
 );
 GO
+
+IF OBJECT_ID(N'dbo.CartItems', N'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.CartItems (
+    UserId UNIQUEIDENTIFIER NOT NULL,
+    ProductId UNIQUEIDENTIFIER NOT NULL,
+    Quantity INT NOT NULL,
+    CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_CartItems_CreatedAt DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT PK_CartItems PRIMARY KEY (UserId, ProductId),
+    CONSTRAINT FK_CartItems_Users FOREIGN KEY (UserId) REFERENCES dbo.Users(Id) ON DELETE CASCADE,
+    CONSTRAINT FK_CartItems_Products FOREIGN KEY (ProductId) REFERENCES dbo.Products(Id) ON DELETE CASCADE,
+    CONSTRAINT CK_CartItems_Quantity CHECK (Quantity > 0)
+  );
+END;
+GO

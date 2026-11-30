@@ -230,6 +230,125 @@ app.post('/api/auth/logout', (request, response) => {
   response.status(204).end()
 })
 
+app.get('/api/cart', authenticate, async (request, response, next) => {
+  try {
+    const pool = await getPool()
+    const result = await pool.request()
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .query(`
+        SELECT CAST(p.Id AS NVARCHAR(36)) AS id, p.Sku AS sku, p.Brand AS brand,
+          p.Name AS name, p.Category AS category, p.Description AS description,
+          p.Price AS price, p.Stock AS stock, p.ImageUrl AS imageUrl,
+          p.ReserveEnabled AS reserveEnabled, c.Quantity AS quantity
+        FROM dbo.CartItems c
+        INNER JOIN dbo.Products p ON p.Id = c.ProductId AND p.IsActive = 1
+        WHERE c.UserId = @userId
+        ORDER BY c.CreatedAt`)
+    return response.json(result.recordset)
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.post('/api/cart/items', authenticate, async (request, response, next) => {
+  const productId = request.body.productId
+  if (typeof productId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
+    return response.status(400).json({ error: 'Selecciona un producto válido.' })
+  }
+
+  let transaction
+  try {
+    const pool = await getPool()
+    transaction = new sql.Transaction(pool)
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE)
+    const productResult = await new sql.Request(transaction)
+      .input('productId', sql.UniqueIdentifier, productId)
+      .query('SELECT Stock AS stock FROM dbo.Products WITH (UPDLOCK, HOLDLOCK) WHERE Id = @productId AND IsActive = 1')
+    const product = productResult.recordset[0]
+    if (!product) {
+      await transaction.rollback()
+      return response.status(404).json({ error: 'No encontramos ese producto.' })
+    }
+    if (product.stock < 1) {
+      await transaction.rollback()
+      return response.status(409).json({ error: 'Este producto no tiene existencias.' })
+    }
+
+    const cartResult = await new sql.Request(transaction)
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .input('productId', sql.UniqueIdentifier, productId)
+      .query('SELECT Quantity AS quantity FROM dbo.CartItems WITH (UPDLOCK, HOLDLOCK) WHERE UserId = @userId AND ProductId = @productId')
+    const currentQuantity = cartResult.recordset[0]?.quantity || 0
+    const quantity = Math.min(product.stock, currentQuantity + 1)
+    const cartRequest = new sql.Request(transaction)
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .input('productId', sql.UniqueIdentifier, productId)
+      .input('quantity', sql.Int, quantity)
+    if (currentQuantity) {
+      await cartRequest.query('UPDATE dbo.CartItems SET Quantity = @quantity WHERE UserId = @userId AND ProductId = @productId')
+    } else {
+      await cartRequest.query('INSERT INTO dbo.CartItems (UserId, ProductId, Quantity) VALUES (@userId, @productId, @quantity)')
+    }
+    await transaction.commit()
+    return response.status(201).json({ quantity })
+  } catch (error) {
+    if (transaction) {
+      try {
+        await transaction.rollback()
+      } catch (rollbackError) {
+        console.error(rollbackError)
+      }
+    }
+    return next(error)
+  }
+})
+
+app.patch('/api/cart/items/:productId', authenticate, async (request, response, next) => {
+  const { productId } = request.params
+  const quantity = Number(request.body.quantity)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)
+    || !Number.isInteger(quantity) || quantity < 1) {
+    return response.status(400).json({ error: 'Selecciona una cantidad y un producto válidos.' })
+  }
+
+  try {
+    const pool = await getPool()
+    const result = await pool.request()
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .input('productId', sql.UniqueIdentifier, productId)
+      .input('quantity', sql.Int, quantity)
+      .query(`
+        UPDATE c SET Quantity = @quantity
+        FROM dbo.CartItems c
+        INNER JOIN dbo.Products p ON p.Id = c.ProductId AND p.IsActive = 1
+        WHERE c.UserId = @userId AND c.ProductId = @productId AND p.Stock >= @quantity;
+        SELECT @@ROWCOUNT AS updated`)
+    if (!result.recordset[0].updated) {
+      return response.status(409).json({ error: 'No se pudo actualizar la cantidad. Revisa las existencias del producto.' })
+    }
+    return response.json({ quantity })
+  } catch (error) {
+    return next(error)
+  }
+})
+
+app.delete('/api/cart/items/:productId', authenticate, async (request, response, next) => {
+  const { productId } = request.params
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
+    return response.status(400).json({ error: 'Selecciona un producto válido.' })
+  }
+  try {
+    const pool = await getPool()
+    await pool.request()
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .input('productId', sql.UniqueIdentifier, productId)
+      .query('DELETE FROM dbo.CartItems WHERE UserId = @userId AND ProductId = @productId')
+    return response.status(204).end()
+  } catch (error) {
+    return next(error)
+  }
+})
+
 app.get('/api/admin/users', authenticate, requireAdmin, async (request, response, next) => {
   try {
     const pool = await getPool()

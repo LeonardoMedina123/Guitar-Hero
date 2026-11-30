@@ -193,7 +193,7 @@ function CatalogPage({ products, search, initialCategory }) {
   )
 }
 
-function ProductPage({ product, addToCart }) {
+function ProductPage({ product, addToCart, cartError, userLoaded }) {
   if (!product) {
     return <main className="page-shell"><div className="page-title-row"><div><p className="eyebrow">Producto</p><h1>No encontramos ese producto</h1></div></div><a className="text-link" href="/catalogo.html">← Volver al catálogo</a></main>
   }
@@ -207,16 +207,17 @@ function ProductPage({ product, addToCart }) {
           <div className="detail-price">{money(product.price)} <small>MXN</small></div>
           <p className="detail-description">{product.description || 'Consulta con nuestro equipo si necesitas más información sobre este producto.'}</p>
           {product.reserveEnabled && <p className="detail-description">Apartado disponible con 20% de anticipo: {money(Number(product.price) * 0.2)} MXN.</p>}
-          <button className="button button-coral button-wide" type="button" disabled={product.stock < 1} onClick={() => addToCart(product)}>
-            {product.stock > 0 ? 'Añadir al carrito' : 'Sin existencias'} <span aria-hidden="true">↗</span>
+          <button className="button button-coral button-wide" type="button" disabled={product.stock < 1 || !userLoaded} onClick={() => addToCart(product)}>
+            {!userLoaded ? 'Verificando sesión…' : product.stock > 0 ? 'Añadir al carrito' : 'Sin existencias'} <span aria-hidden="true">↗</span>
           </button>
+          {cartError && <p className="form-error" role="alert">{cartError}</p>}
         </div>
       </section>
     </main>
   )
 }
 
-function AccountPage({ user, setUser, onNavigate }) {
+function AccountPage({ user, setUser, setCart, setCartError, onAuthenticated, onNavigate, needsLoginToAdd }) {
   const [mode, setMode] = useState('login')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -231,7 +232,7 @@ function AccountPage({ user, setUser, onNavigate }) {
         method: 'POST',
         body: JSON.stringify(Object.fromEntries(values)),
       })
-      setUser(result.user)
+      await onAuthenticated(result.user)
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -243,6 +244,8 @@ function AccountPage({ user, setUser, onNavigate }) {
     try {
       await api('/api/auth/logout', { method: 'POST' })
       setUser(null)
+      setCart([])
+      setCartError('')
       onNavigate('/cuenta.html')
     } catch (requestError) {
       setError(requestError.message)
@@ -259,6 +262,7 @@ function AccountPage({ user, setUser, onNavigate }) {
             <button type="button" className="button button-outline-dark" onClick={logout}>Cerrar sesión</button>
           </section>
         : <section className="auth-card">
+            {needsLoginToAdd && <p className="form-success" role="status">Inicia sesión o crea una cuenta y añadiremos el producto a tu carrito.</p>}
             <p className="eyebrow">{mode === 'login' ? 'Bienvenido' : 'Únete a Guitar Hero'}</p>
             <h2>{mode === 'login' ? 'Inicia sesión' : 'Crea tu cuenta'}</h2>
             <form className="auth-form" onSubmit={submit}>
@@ -276,21 +280,120 @@ function AccountPage({ user, setUser, onNavigate }) {
   )
 }
 
-function CartPage({ cart, setCart }) {
+function CartPage({ cart, onUpdateQuantity, onRemove }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
   const total = cart.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0)
+
+  async function updateQuantity(productId, quantity) {
+    setError('')
+    setBusy(true)
+    try {
+      await onUpdateQuantity(productId, quantity)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function removeItem(productId) {
+    setError('')
+    setBusy(true)
+    try {
+      await onRemove(productId)
+    } catch (requestError) {
+      setError(requestError.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <main className="page-shell">
       <div className="page-title-row"><div><p className="eyebrow">Tu selección</p><h1>Carrito</h1></div><a className="text-link" href="/catalogo.html">← Seguir comprando</a></div>
+      {error && <p className="form-error" role="alert">{error}</p>}
       {cart.length === 0
         ? <p className="empty-state">Tu carrito está vacío. <a className="text-link" href="/catalogo.html">Explora el catálogo.</a></p>
         : <div className="cart-layout"><section className="cart-items">{cart.map((item) => (
             <article className="cart-row" key={item.id}>
-              <div className="cart-product">{item.imageUrl ? <img src={item.imageUrl} alt="" /> : <span className="cart-image-empty">♫</span>}<div><h2>{item.brand} {item.name}</h2><p>{item.category}</p></div></div>
+              <a className="cart-product" href={`/producto.html?id=${encodeURIComponent(item.id)}`}>{item.imageUrl ? <img src={item.imageUrl} alt="" /> : <span className="cart-image-empty">♫</span>}<div><h2>{item.brand} {item.name}</h2><p>{item.category}</p></div></a>
               <strong>{money(Number(item.price) * item.quantity)}</strong>
-              <input className="quantity" type="number" min="1" max={item.stock} aria-label={`Cantidad de ${item.name}`} value={item.quantity} onChange={(event) => setCart((items) => items.map((product) => product.id === item.id ? { ...product, quantity: Math.min(item.stock, Math.max(1, Number(event.target.value) || 1)) } : product))} />
-              <button className="remove-link" type="button" aria-label={`Quitar ${item.name}`} onClick={() => setCart((items) => items.filter((product) => product.id !== item.id))}>×</button>
+              <input className="quantity" type="number" min="1" max={item.stock} aria-label={`Cantidad de ${item.name}`} value={item.quantity} disabled={busy} onChange={(event) => updateQuantity(item.id, Math.min(item.stock, Math.max(1, Number(event.target.value) || 1)))} />
+              <button className="remove-link" type="button" aria-label={`Quitar ${item.name}`} disabled={busy} onClick={() => removeItem(item.id)}>×</button>
             </article>
-          ))}</section><aside className="order-summary"><p className="eyebrow">Resumen</p><h2>Tu pedido</h2><div className="summary-total"><span>Total</span><strong>{money(total)} <small>MXN</small></strong></div><p className="secure-note">Los precios se consultan desde el catálogo.</p></aside></div>}
+          ))}</section><aside className="order-summary"><p className="eyebrow">Resumen</p><h2>Tu pedido</h2><div className="summary-total"><span>Total</span><strong>{money(total)} <small>MXN</small></strong></div><p className="secure-note">Los precios se consultan desde el catálogo.</p><a className="button button-coral button-wide" href="/pago.html">Pagar</a></aside></div>}
+    </main>
+  )
+}
+
+function CheckoutPage({ cart }) {
+  const total = cart.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0)
+
+  if (cart.length === 0) {
+    return (
+      <main className="page-shell checkout-shell">
+        <div className="checkout-intro"><div><p className="eyebrow">Finalizar compra</p><h1>Tu carrito está vacío</h1></div></div>
+        <p className="empty-state">Agrega productos al carrito antes de continuar con el pago.</p>
+        <a className="button button-dark" href="/catalogo.html">Explorar productos</a>
+      </main>
+    )
+  }
+
+  return (
+    <main className="page-shell checkout-shell">
+      <div className="checkout-intro">
+        <div><p className="eyebrow">Finalizar compra</p><h1>Completa tu pedido</h1></div>
+        <div className="checkout-steps" aria-label="Pasos de compra">
+          <span className="step-active"><b>01</b><small>Envío</small></span><i />
+          <span className="step-active"><b>02</b><small>Pago</small></span>
+        </div>
+        <a className="text-link" href="/carrito.html">← Volver al carrito</a>
+      </div>
+      <div className="checkout-layout">
+        <form className="checkout-form" onSubmit={(event) => event.preventDefault()}>
+          <section className="form-section">
+            <div className="form-section-title"><span>01</span><div><h2>Datos de contacto</h2><p>Información para mantenerte al tanto de tu pedido.</p></div></div>
+            <div className="form-grid">
+              <label className="field">Nombre completo<input name="fullName" autoComplete="name" placeholder="Tu nombre" required /></label>
+              <label className="field">Correo electrónico<input name="email" type="email" autoComplete="email" placeholder="nombre@correo.com" required /></label>
+              <label className="field">Teléfono<input name="phone" type="tel" autoComplete="tel" placeholder="10 dígitos" required /></label>
+            </div>
+          </section>
+          <section className="form-section">
+            <div className="form-section-title"><span>02</span><div><h2>Dirección de envío</h2><p>Indica dónde quieres recibir tu pedido.</p></div></div>
+            <div className="form-grid">
+              <label className="field field-full">Calle y número<input name="address" autoComplete="street-address" placeholder="Calle, número exterior e interior" required /></label>
+              <label className="field">Colonia<input name="neighborhood" autoComplete="address-level3" required /></label>
+              <label className="field">Código postal<input name="postalCode" autoComplete="postal-code" inputMode="numeric" required /></label>
+              <label className="field">Ciudad<input name="city" autoComplete="address-level2" required /></label>
+              <label className="field">Estado<input name="state" autoComplete="address-level1" required /></label>
+            </div>
+          </section>
+          <section className="form-section">
+            <div className="form-section-title"><span>03</span><div><h2>Método de pago</h2><p>Por ahora, PayPal será la opción disponible.</p></div></div>
+            <label className="payment-choice selected">
+              <input type="radio" name="paymentMethod" value="paypal" checked readOnly />
+              <span className="payment-choice-copy"><strong>PayPal</strong><small>Pago seguro a través de tu cuenta PayPal.</small></span>
+              <span className="paypal-word" aria-label="PayPal">PayPal</span>
+            </label>
+            <p className="secure-note">La conexión con PayPal aún no está habilitada. No se realizará ningún cobro.</p>
+          </section>
+        </form>
+        <aside className="order-summary checkout-summary">
+          <p className="eyebrow">Resumen</p><h2>Tu pedido</h2>
+          {cart.map((item) => (
+            <article className="mini-order" key={item.id}>
+              {item.imageUrl ? <img src={item.imageUrl} alt="" /> : <span className="cart-image-empty">♫</span>}
+              <div><strong>{item.brand} {item.name}</strong><small>Cantidad: {item.quantity}</small></div>
+              <b>{money(Number(item.price) * item.quantity)}</b>
+            </article>
+          ))}
+          <div className="summary-total"><span>Total</span><strong>{money(total)} <small>MXN</small></strong></div>
+          <button className="button button-coral button-wide" type="button" disabled>Pagar con PayPal</button>
+          <p className="secure-note">Disponible cuando se integre PayPal.</p>
+        </aside>
+      </div>
     </main>
   )
 }
@@ -388,6 +491,8 @@ function App() {
   const [adminUsers, setAdminUsers] = useState([])
   const [adminUsersError, setAdminUsersError] = useState('')
   const [cart, setCart] = useState([])
+  const [cartLoaded, setCartLoaded] = useState(false)
+  const [cartError, setCartError] = useState('')
   const [adminSearch, setAdminSearch] = useState('')
   const route = routeForPath(path)
 
@@ -426,6 +531,27 @@ function App() {
   }, [user, route])
 
   useEffect(() => {
+    if (!userLoaded) return
+    let active = true
+    if (!user) return () => { active = false }
+
+    api('/api/cart')
+      .then((result) => {
+        if (active) {
+          setCart(result)
+          setCartError('')
+        }
+      })
+      .catch((error) => {
+        if (active) setCartError(error.message)
+      })
+      .finally(() => {
+        if (active) setCartLoaded(true)
+      })
+    return () => { active = false }
+  }, [user, userLoaded])
+
+  useEffect(() => {
     if (!userLoaded || !route.startsWith('admin-')) return
     let active = true
     api('/api/auth/me')
@@ -433,7 +559,11 @@ function App() {
         if (active) setUser(result.user)
       })
       .catch(() => {
-        if (active) setUser(null)
+        if (active) {
+          setUser(null)
+          setCart([])
+          setCartError('')
+        }
       })
     return () => { active = false }
   }, [route, userLoaded])
@@ -472,21 +602,67 @@ function App() {
   }, [route])
 
   const addToCart = (product) => {
-    setCart((items) => {
-      const current = items.find((item) => item.id === product.id)
-      return current
-        ? items.map((item) => item.id === product.id ? { ...item, quantity: Math.min(product.stock, item.quantity + 1) } : item)
-        : product.stock > 0 ? [...items, { id: product.id, quantity: 1 }] : items
-    })
-    window.history.pushState({}, '', '/carrito.html')
-    setPath('/carrito.html')
-    window.scrollTo(0, 0)
+    if (!user) {
+      window.history.pushState({}, '', `/cuenta.html?addToCart=${encodeURIComponent(product.id)}`)
+      setPath('/cuenta.html')
+      window.scrollTo(0, 0)
+      return
+    }
+    setCartError('')
+    api('/api/cart/items', { method: 'POST', body: JSON.stringify({ productId: product.id }) })
+      .then(() => api('/api/cart'))
+      .then(setCart)
+      .then(() => {
+        window.history.pushState({}, '', '/carrito.html')
+        setPath('/carrito.html')
+        window.scrollTo(0, 0)
+      })
+      .catch((error) => setCartError(error.message))
   }
 
-  const cartItems = cart.map((item) => {
-    const product = products.find((entry) => entry.id === item.id)
-    return product ? { ...product, quantity: Math.min(item.quantity, product.stock) } : null
-  }).filter((item) => item && item.quantity > 0)
+  const cartItems = cart.filter((item) => item.quantity > 0)
+  const handleAuthenticated = async (authenticatedUser) => {
+    const query = new URLSearchParams(window.location.search)
+    const pendingProductId = query.get('addToCart')
+    if (pendingProductId) {
+      await api('/api/cart/items', { method: 'POST', body: JSON.stringify({ productId: pendingProductId }) })
+      setCart(await api('/api/cart'))
+      setCartLoaded(false)
+      setUser(authenticatedUser)
+      window.history.pushState({}, '', '/carrito.html')
+      setPath('/carrito.html')
+      window.scrollTo(0, 0)
+    } else if (['/carrito.html', '/pago.html'].includes(query.get('returnTo'))) {
+      const returnTo = query.get('returnTo')
+      setCartLoaded(false)
+      setUser(authenticatedUser)
+      window.history.pushState({}, '', returnTo)
+      setPath(returnTo)
+      window.scrollTo(0, 0)
+    } else {
+      setCartLoaded(false)
+      setUser(authenticatedUser)
+    }
+  }
+  const retryCart = () => {
+    setCartLoaded(false)
+    setCartError('')
+    api('/api/cart')
+      .then(setCart)
+      .catch((error) => setCartError(error.message))
+      .finally(() => setCartLoaded(true))
+  }
+  const updateCartQuantity = async (productId, quantity) => {
+    await api(`/api/cart/items/${encodeURIComponent(productId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ quantity }),
+    })
+    setCart(await api('/api/cart'))
+  }
+  const removeCartItem = async (productId) => {
+    await api(`/api/cart/items/${encodeURIComponent(productId)}`, { method: 'DELETE' })
+    setCart(await api('/api/cart'))
+  }
   const product = products.find((entry) => entry.id === selectedProductId)
   const handleCreateProduct = async (data) => {
     const created = await api('/api/admin/products', { method: 'POST', body: JSON.stringify(data) })
@@ -506,12 +682,28 @@ function App() {
       case 'bajos': page = <CatalogPage key="catalog-bajos" products={products} search={search} initialCategory="Bajos" />; break
       case 'cuerdas': page = <CatalogPage key="catalog-cuerdas" products={products} search={search} initialCategory="Cuerdas" />; break
       case 'accesorios': page = <CatalogPage key="catalog-accesorios" products={products} search={search} initialCategory="Accesorios" />; break
-      case 'producto': page = <ProductPage product={product} addToCart={addToCart} />; break
-      case 'cuenta': page = <AccountPage user={user} setUser={setUser} onNavigate={(target) => setPath(target)} />; break
+      case 'producto': page = <ProductPage product={product} addToCart={addToCart} cartError={cartError} userLoaded={userLoaded} />; break
+      case 'cuenta': page = <AccountPage user={user} setUser={setUser} setCart={setCart} setCartError={setCartError} onAuthenticated={handleAuthenticated} onNavigate={(target) => setPath(target)} needsLoginToAdd={new URLSearchParams(window.location.search).has('addToCart')} />; break
       case 'cuenta-pedidos':
       case 'cuenta-direcciones': page = <EmptyAccountPage route={route} user={user} />; break
-      case 'carrito': page = <CartPage cart={cartItems} setCart={setCart} />; break
-      case 'pago': page = <main className="page-shell"><section className="error-panel"><h1>Pago no disponible</h1><p>El catálogo y los precios ya se consultan desde la base de datos, pero el procesamiento de pagos aún no está configurado.</p><a className="button button-dark" href="/carrito.html">Volver al carrito</a></section></main>; break
+      case 'carrito': page = !userLoaded
+        ? <main className="page-shell"><p className="empty-state">Verificando sesión…</p></main>
+        : !user
+        ? <main className="page-shell"><div className="page-title-row"><div><p className="eyebrow">Tu selección</p><h1>Carrito</h1></div></div><p className="empty-state">Inicia sesión para consultar y guardar tu carrito personal. <a className="text-link" href="/cuenta.html?returnTo=%2Fcarrito.html">Iniciar sesión</a></p></main>
+        : !cartLoaded
+          ? <main className="page-shell"><p className="empty-state">Cargando tu carrito…</p></main>
+          : cartError
+            ? <main className="page-shell"><section className="error-panel"><h1>No se pudo cargar tu carrito</h1><p>{cartError}</p><button className="button button-dark" onClick={retryCart}>Reintentar</button></section></main>
+          : <CartPage cart={cartItems} onUpdateQuantity={updateCartQuantity} onRemove={removeCartItem} />; break
+      case 'pago': page = !userLoaded
+        ? <main className="page-shell"><p className="empty-state">Verificando sesión…</p></main>
+        : !user
+          ? <main className="page-shell"><section className="error-panel"><h1>Inicia sesión para continuar</h1><p>Tu carrito y los datos de compra están asociados a tu cuenta.</p><a className="button button-dark" href="/cuenta.html?returnTo=%2Fpago.html">Iniciar sesión</a></section></main>
+          : !cartLoaded
+            ? <main className="page-shell"><p className="empty-state">Cargando tu pedido…</p></main>
+            : cartError
+              ? <main className="page-shell"><section className="error-panel"><h1>No se pudo cargar tu pedido</h1><p>{cartError}</p><button className="button button-dark" onClick={retryCart}>Reintentar</button></section></main>
+              : <CheckoutPage cart={cartItems} />; break
       case 'admin-dashboard': page = <AdminDashboardPage products={products} />; break
       case 'admin-inventario': page = <AdminInventoryPage products={products} search={adminSearch} setSearch={setAdminSearch} onCreateProduct={handleCreateProduct} />; break
       case 'admin-producto': page = <AdminInventoryPage products={products} search={adminSearch} setSearch={setAdminSearch} onCreateProduct={handleCreateProduct} />; break
