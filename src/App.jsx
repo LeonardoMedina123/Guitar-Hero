@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { PayPalScriptProvider, PayPalButtons } from '@paypal/react-paypal-js'
 import './App.css'
 
 const categories = [
@@ -327,8 +328,27 @@ function CartPage({ cart, onUpdateQuantity, onRemove }) {
   )
 }
 
-function CheckoutPage({ cart }) {
+function CheckoutPage({ cart, onOrderCompleted }) {
+  const [paymentError, setPaymentError] = useState('')
+  const [completedOrder, setCompletedOrder] = useState(null)
   const total = cart.reduce((sum, item) => sum + Number(item.price) * item.quantity, 0)
+
+  if (completedOrder) {
+    return (
+      <main className="page-shell checkout-shell">
+        <div className="checkout-intro">
+          <div>
+            <p className="eyebrow">Compra confirmada</p>
+            <h1>¡Gracias por tu compra, {completedOrder.payerName}!</h1>
+          </div>
+        </div>
+        <p className="empty-state">
+          Tu pago se procesó correctamente (ID de transacción PayPal: <strong>{completedOrder.orderId}</strong>).
+        </p>
+        <a className="button button-coral" href="/catalogo.html">Seguir explorando</a>
+      </main>
+    )
+  }
 
   if (cart.length === 0) {
     return (
@@ -371,13 +391,12 @@ function CheckoutPage({ cart }) {
             </div>
           </section>
           <section className="form-section">
-            <div className="form-section-title"><span>03</span><div><h2>Método de pago</h2><p>Por ahora, PayPal será la opción disponible.</p></div></div>
+            <div className="form-section-title"><span>03</span><div><h2>Método de pago</h2><p>Pago seguro a través de PayPal.</p></div></div>
             <label className="payment-choice selected">
               <input type="radio" name="paymentMethod" value="paypal" checked readOnly />
-              <span className="payment-choice-copy"><strong>PayPal</strong><small>Pago seguro a través de tu cuenta PayPal.</small></span>
+              <span className="payment-choice-copy"><strong>PayPal</strong><small>Pago seguro con saldo PayPal o tarjeta.</small></span>
               <span className="paypal-word" aria-label="PayPal">PayPal</span>
             </label>
-            <p className="secure-note">La conexión con PayPal aún no está habilitada. No se realizará ningún cobro.</p>
           </section>
         </form>
         <aside className="order-summary checkout-summary">
@@ -390,8 +409,47 @@ function CheckoutPage({ cart }) {
             </article>
           ))}
           <div className="summary-total"><span>Total</span><strong>{money(total)} <small>MXN</small></strong></div>
-          <button className="button button-coral button-wide" type="button" disabled>Pagar con PayPal</button>
-          <p className="secure-note">Disponible cuando se integre PayPal.</p>
+
+          {paymentError && <p className="form-error" role="alert">{paymentError}</p>}
+
+          <div style={{ marginTop: '1rem' }}>
+            <PayPalButtons
+              style={{ layout: 'vertical', color: 'gold', shape: 'rect', label: 'paypal' }}
+              forceReRender={[total.toFixed(2)]}
+              createOrder={(data, actions) => {
+                setPaymentError('')
+                return actions.order.create({
+                  purchase_units: [{
+                    description: 'Compra en Guitar Hero',
+                    amount: {
+                      currency_code: 'MXN',
+                      value: total.toFixed(2),
+                    },
+                  }],
+                })
+              }}
+              onApprove={async (data, actions) => {
+                try {
+                  const details = await actions.order.capture()
+                  await api('/api/checkout/complete', {
+                    method: 'POST',
+                    body: JSON.stringify({ orderId: details.id }),
+                  })
+                  setCompletedOrder({
+                    orderId: details.id,
+                    payerName: details.payer?.name?.given_name || 'Cliente',
+                  })
+                  await onOrderCompleted()
+                } catch (err) {
+                  setPaymentError(err.message || 'El pago se aprobó, pero ocurrió un error al registrar el pedido.')
+                }
+              }}
+              onError={(err) => {
+                console.error('Error PayPal:', err)
+                setPaymentError('No se pudo completar el pago con PayPal. Intenta de nuevo.')
+              }}
+            />
+          </div>
         </aside>
       </div>
     </main>
@@ -703,7 +761,13 @@ function App() {
             ? <main className="page-shell"><p className="empty-state">Cargando tu pedido…</p></main>
             : cartError
               ? <main className="page-shell"><section className="error-panel"><h1>No se pudo cargar tu pedido</h1><p>{cartError}</p><button className="button button-dark" onClick={retryCart}>Reintentar</button></section></main>
-              : <CheckoutPage cart={cartItems} />; break
+              : <CheckoutPage
+                  cart={cartItems}
+                  onOrderCompleted={async () => {
+                    setCart([])
+                    await refreshProducts()
+                  }}
+                />; break
       case 'admin-dashboard': page = <AdminDashboardPage products={products} />; break
       case 'admin-inventario': page = <AdminInventoryPage products={products} search={adminSearch} setSearch={setAdminSearch} onCreateProduct={handleCreateProduct} />; break
       case 'admin-producto': page = <AdminInventoryPage products={products} search={adminSearch} setSearch={setAdminSearch} onCreateProduct={handleCreateProduct} />; break
@@ -715,7 +779,13 @@ function App() {
     }
   }
 
-  return <><Header route={route} cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)} search={search} setSearch={setSearch} user={user} />{page}<Footer /></>
+  return (
+    <PayPalScriptProvider options={{ clientId: 'AXWJVKOUYwZUq2G-7o40fWysqE2KsM3xhwHqWMmZbtEUZejYE-M8VWiHvggIadeuzI0ZS5O_BjI_u7z2', currency: 'MXN' }}>
+      <Header route={route} cartCount={cartItems.reduce((sum, item) => sum + item.quantity, 0)} search={search} setSearch={setSearch} user={user} />
+      {page}
+      <Footer />
+    </PayPalScriptProvider>
+  )
 }
 
 export default App

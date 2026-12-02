@@ -349,6 +349,61 @@ app.delete('/api/cart/items/:productId', authenticate, async (request, response,
   }
 })
 
+app.post('/api/checkout/complete', authenticate, async (request, response, next) => {
+  const { orderId } = request.body
+  if (!orderId) {
+    return response.status(400).json({ error: 'Falta el identificador de la orden de PayPal.' })
+  }
+
+  let transaction
+  try {
+    const pool = await getPool()
+    transaction = new sql.Transaction(pool)
+    await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE)
+
+    const cartResult = await new sql.Request(transaction)
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .query(`
+        SELECT c.ProductId AS productId, c.Quantity AS quantity, p.Stock AS stock, p.Name AS name
+        FROM dbo.CartItems c WITH (UPDLOCK, HOLDLOCK)
+        INNER JOIN dbo.Products p WITH (UPDLOCK, HOLDLOCK) ON p.Id = c.ProductId AND p.IsActive = 1
+        WHERE c.UserId = @userId`)
+
+    const items = cartResult.recordset
+    if (items.length === 0) {
+      await transaction.rollback()
+      return response.status(400).json({ error: 'Tu carrito está vacío.' })
+    }
+
+    for (const item of items) {
+      if (item.stock < item.quantity) {
+        await transaction.rollback()
+        return response.status(409).json({ error: `Sin existencias suficientes para ${item.name}.` })
+      }
+      await new sql.Request(transaction)
+        .input('productId', sql.UniqueIdentifier, item.productId)
+        .input('quantity', sql.Int, item.quantity)
+        .query('UPDATE dbo.Products SET Stock = Stock - @quantity WHERE Id = @productId')
+    }
+
+    await new sql.Request(transaction)
+      .input('userId', sql.UniqueIdentifier, request.user.id)
+      .query('DELETE FROM dbo.CartItems WHERE UserId = @userId')
+
+    await transaction.commit()
+    return response.status(200).json({ ok: true, orderId })
+  } catch (error) {
+    if (transaction) {
+      try {
+        await transaction.rollback()
+      } catch (rollbackError) {
+        console.error(rollbackError)
+      }
+    }
+    return next(error)
+  }
+})
+
 app.get('/api/admin/users', authenticate, requireAdmin, async (request, response, next) => {
   try {
     const pool = await getPool()
